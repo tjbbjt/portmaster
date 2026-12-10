@@ -1,0 +1,46 @@
+# Builds the Linux installers (.rpm and .deb) from the branch you pick.
+# Runs automatically when a "hardened-*" branch is pushed. It can also be
+# started by hand from the Actions tab once this file is on the default branch.
+name: Build Linux RPM
+
+on:
+  push:
+    branches:
+      - 'hardened-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer-linux:
+    name: Build Linux installers
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+    - uses: earthly/actions-setup@43211c7a0eae5344d6d79fb4aaf209c8f8866203 # v1
+      with:
+        version: v0.8.0
+
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      with:
+        fetch-depth: 0  # full history and tags, so the build gets a version number
+
+    - name: Show which code is being built
+      run: |
+        git log -1 --format='Building %H (%s)'
+        echo "allow-once lines in prompt.go: $(grep -c allow-once service/firewall/prompt.go || true)"
+
+    # No --ci and no remote cache: --ci would skip saving the packages, and the
+    # upstream cache belongs to Safing and cannot be pushed to from a fork.
+    - name: Build installers
+      run: earthly +installer-linux
+
+    - name: Upload installers
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: portmaster-linux-installers
+        path: |
+          dist/linux_amd64/*.rpm
+          dist/linux_amd64/*.deb
+        if-no-files-found: error
