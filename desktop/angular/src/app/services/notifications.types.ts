@@ -128,6 +128,17 @@ export interface ConnectionPromptData {
     Source: 'local';
   };
   Entity: IntelEntity;
+  // Processes that started the connecting process, e.g. "bash ← cosmic-term".
+  Origin?: string;
+  // Details about the connecting process.
+  Process?: {
+    Path: string;
+    CmdLine: string;
+    Pid: number;
+    UserName: string;
+  };
+  // Inbound is true for incoming connections.
+  Inbound?: boolean;
 }
 
 /**

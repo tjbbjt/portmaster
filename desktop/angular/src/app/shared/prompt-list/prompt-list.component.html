@@ -39,6 +39,8 @@
           </span>
 
           <span class="actions">
+            <button (click)="once(prompt, 'allow-once')">Allow once</button>
+            <button (click)="once(prompt, 'block-once')">Block once</button>
             <button (click)="allow(prompt)">Allow</button>
             <button (click)="block(prompt)">Block</button>
           </span>

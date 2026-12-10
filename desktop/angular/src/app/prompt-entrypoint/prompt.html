@@ -1,4 +1,4 @@
-<div class="w-full h-full flex flex-col p-4 gap-4">
+<div class="w-full h-full flex flex-col p-4 gap-4 overflow-auto">
 
   <header class="flex flex-row justify-start items-center gap-4">
     <img src="/assets/icons/pm_light_256.png" class="w-10 h-10">
@@ -10,54 +10,96 @@
 
     <ng-container *ngFor="let prompt of prompts; trackBy: trackProfile">
 
-      <div class="flex flex-row items-start justify-start gap-4 rounded bg-gray-100 shadow-inner p-2">
-        <div style="min-width: 200px"
-          class="flex flex-row items-center justify-start gap-3 flex-initial flex-shrink-0 flex-grow-0 pt-2">
-          <app-icon class="[--app-icon-size:48px]" [profile]="prompt.profile"></app-icon>
+      <div class="flex flex-col gap-3 rounded bg-gray-100 shadow-inner p-2">
+        <!-- App -->
+        <div class="flex flex-row items-center justify-start gap-3">
+          <app-icon class="[--app-icon-size:40px]" [profile]="prompt.profile"></app-icon>
           <span class="flex flex-col items-start justify-start">
             <span>{{ prompt.profile.Name }}</span>
             <span class="text-white text-xxs font-light">{{ prompt.profile.LinkedPath }}</span>
           </span>
         </div>
 
-        <div class="flex flex-col gap-2 flex-grow">
-          <table class="custom flex-grow">
-            <tbody>
-              <ng-container *ngFor="let prompt of prompt.prompts; trackBy: trackPrompt; let last=last">
+        <ng-container *ngFor="let prompt of prompt.prompts; trackBy: trackPrompt; let last=last">
+          <div class="flex flex-col gap-2">
 
+            <!-- Connection and process details -->
+            <table class="custom w-full text-xs">
+              <tbody>
                 <tr>
-                  <td class="text-secondary p-1 w-16">Domain:</td>
+                  <td class="text-secondary p-1 w-24">{{ prompt.EventData?.Inbound ? 'From:' : 'Domain:' }}</td>
                   <td class="p-1 text-left">
                     <span [appCountryFlags]="prompt.EventData?.Entity?.Country || ''"></span>
-                    <span>
-                      {{ prompt.EventData?.Entity?.Domain || 'N/A' }}
-                    </span>
-                  </td>
-                  <td rowspan="2">
-                    <div class="flex flex-row gap-2 items-center justify-end">
-                      <button *ngFor="let action of prompt.AvailableActions"
-                        (click)="selectAction(prompt, action.ID)">{{action.Text}}</button>
-                    </div>
+                    {{ prompt.EventData?.Entity?.Domain || 'N/A' }}
                   </td>
                 </tr>
-
                 <tr>
-                  <td class="text-secondary p-1 w-16">IP:</td>
-                  <td class="p-1 text-left">{{ prompt.EventData?.Entity?.IP || 'N/A' }}</td>
-                </tr>
-
-
-                <tr *ngIf="!last">
-                  <td colspan="3">
-                    <div class="block h-2 mb-2 border-b border-dashed border-gray-300"></div>
+                  <td class="text-secondary p-1">IP:</td>
+                  <td class="p-1 text-left">
+                    {{ prompt.EventData?.Entity?.IP || 'N/A' }}
+                    <span *ngIf="prompt.EventData?.Entity?.ASOrg" class="text-secondary">({{ prompt.EventData?.Entity?.ASOrg }})</span>
                   </td>
                 </tr>
+                <tr *ngIf="prompt.EventData?.Entity?.Protocol">
+                  <td class="text-secondary p-1">{{ prompt.EventData?.Inbound ? 'Remote port:' : 'Port:' }}</td>
+                  <td class="p-1 text-left">{{ protocolName(prompt.EventData!.Entity.Protocol) }}<span *ngIf="prompt.EventData?.Entity?.Port">/{{ prompt.EventData?.Entity?.Port }}</span></td>
+                </tr>
+                <tr *ngIf="prompt.EventData?.Process?.Path">
+                  <td class="text-secondary p-1">Program:</td>
+                  <td class="p-1 text-left break-all">{{ prompt.EventData?.Process?.Path }}</td>
+                </tr>
+                <tr *ngIf="prompt.EventData?.Process?.CmdLine">
+                  <td class="text-secondary p-1">Command:</td>
+                  <td class="p-1 text-left break-all font-mono">{{ prompt.EventData?.Process?.CmdLine }}</td>
+                </tr>
+                <tr *ngIf="prompt.EventData?.Process?.Pid">
+                  <td class="text-secondary p-1">PID / User:</td>
+                  <td class="p-1 text-left">{{ prompt.EventData?.Process?.Pid }} / {{ prompt.EventData?.Process?.UserName || 'unknown' }}</td>
+                </tr>
+                <tr *ngIf="!!prompt.EventData?.Origin">
+                  <td class="text-secondary p-1">Via:</td>
+                  <td class="p-1 text-left">{{ prompt.EventData?.Origin }}</td>
+                </tr>
+              </tbody>
+            </table>
 
-              </ng-container>
+            <!-- Rule options -->
+            <div class="flex flex-row flex-wrap items-center gap-2 text-xs">
+              <select class="bg-gray-200 text-primary rounded px-1 py-0.5"
+                [value]="choiceFor(prompt).scope"
+                (change)="choiceFor(prompt).scope = $any($event.target).value">
+                <option *ngIf="hasDomain(prompt)" value="domain-all">{{ domainOf(prompt) }} and subdomains</option>
+                <option *ngIf="hasDomain(prompt)" value="domain-exact">{{ domainOf(prompt) }} only</option>
+                <option value="ip">IP {{ prompt.EventData?.Entity?.IP }}</option>
+              </select>
 
-            </tbody>
-          </table>
-        </div>
+              <label *ngIf="prompt.EventData?.Entity?.Protocol" class="flex flex-row items-center gap-1">
+                <input type="checkbox"
+                  [checked]="choiceFor(prompt).port"
+                  (change)="choiceFor(prompt).port = $any($event.target).checked">
+                <span *ngIf="!prompt.EventData?.Inbound">only {{ protocolName(prompt.EventData!.Entity.Protocol) }}<span *ngIf="prompt.EventData?.Entity?.Port">/{{ prompt.EventData?.Entity?.Port }}</span></span>
+                <span *ngIf="prompt.EventData?.Inbound">only this protocol and local port</span>
+              </label>
+
+              <select class="bg-gray-200 text-primary rounded px-1 py-0.5"
+                [value]="choiceFor(prompt).duration"
+                (change)="setDuration(prompt, $any($event.target).value)">
+                <option value="once">Once</option>
+                <option value="5m">For 5 minutes</option>
+                <option value="1h">For 1 hour</option>
+                <option value="session">Until restart</option>
+                <option value="forever">Always</option>
+              </select>
+
+              <span class="flex-grow"></span>
+              <button (click)="answer(prompt, 'allow')">Allow</button>
+              <button (click)="answer(prompt, 'block')">Block</button>
+            </div>
+
+          </div>
+
+          <div *ngIf="!last" class="block h-2 mb-2 border-b border-dashed border-gray-300"></div>
+        </ng-container>
       </div>
     </ng-container>
   </div>

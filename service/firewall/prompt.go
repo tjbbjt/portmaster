@@ -3,6 +3,7 @@ package firewall
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/safing/portmaster/base/notifications"
 	"github.com/safing/portmaster/service/intel"
 	"github.com/safing/portmaster/service/network"
+	"github.com/safing/portmaster/service/process"
 	"github.com/safing/portmaster/service/profile"
 	"github.com/safing/portmaster/service/profile/endpoints"
 )
@@ -26,6 +28,10 @@ const (
 	allowServingIP = "allow-serving-ip"
 	blockServingIP = "block-serving-ip"
 
+	// One-time decisions: apply to this connection only, no rule is saved.
+	allowOnce = "allow-once"
+	blockOnce = "block-once"
+
 	cancelPrompt = "cancel"
 )
 
@@ -38,7 +44,25 @@ var (
 type promptData struct {
 	Entity  *intel.Entity
 	Profile promptProfile
+	// Origin describes which processes started the connecting process,
+	// e.g. "bash ← cosmic-term".
+	Origin string
+	// Process holds details about the connecting process. They are only
+	// shown in the prompt window, not in desktop notifications.
+	Process promptProcess
+	// Inbound is true for incoming connections.
+	Inbound bool
 }
+
+type promptProcess struct {
+	Path     string
+	CmdLine  string
+	Pid      int
+	UserName string
+}
+
+// maxPromptCmdLineLength limits how much of a command line is shown in a prompt.
+const maxPromptCmdLineLength = 500
 
 type promptProfile struct {
 	Source     string
@@ -47,6 +71,20 @@ type promptProfile struct {
 }
 
 func prompt(ctx context.Context, conn *network.Connection) {
+	// Check temporary rules from earlier prompt answers first.
+	if lp := conn.Process().Profile(); lp != nil {
+		if local := lp.LocalProfile(); local != nil {
+			switch result, rule := matchTempRules(ctx, local.ScopedID(), conn.Inbound, conn.Entity); result {
+			case endpoints.Permitted:
+				conn.Accept("allowed by temporary rule "+rule, profile.CfgOptionEndpointsKey)
+				return
+			case endpoints.Denied:
+				conn.Deny("blocked by temporary rule "+rule, profile.CfgOptionEndpointsKey)
+				return
+			}
+		}
+	}
+
 	// Create notification.
 	n := createPrompt(ctx, conn)
 	if n == nil {
@@ -66,11 +104,11 @@ func prompt(ctx context.Context, conn *network.Connection) {
 	// wait for response/timeout
 	select {
 	case promptResponse := <-n.Response():
-		switch promptResponse {
-		case allowDomainAll, allowDomainDistinct, allowIP, allowServingIP:
+		switch {
+		case isPermittingAnswer(promptResponse):
 			// Accept
 			conn.Accept("allowed via prompt", profile.CfgOptionEndpointsKey)
-		case "":
+		case promptResponse == "":
 			// Dismissed
 			conn.Deny("prompting canceled, waiting for new decision", profile.CfgOptionDefaultActionKey)
 		default:
@@ -157,8 +195,8 @@ func createPrompt(ctx context.Context, conn *network.Connection) (n *notificatio
 		// If there already is an action defined, we won't be fast enough to
 		// receive the action with n.Response(), so we take direct action here.
 		if action != "" {
-			switch action {
-			case allowDomainAll, allowDomainDistinct, allowIP, allowServingIP:
+			switch {
+			case isPermittingAnswer(action):
 				conn.Accept("allowed via prompt", profile.CfgOptionEndpointsKey)
 			default: // deny
 				conn.Deny("blocked via prompt", profile.CfgOptionEndpointsKey)
@@ -172,7 +210,23 @@ func createPrompt(ctx context.Context, conn *network.Connection) (n *notificatio
 
 	// Reference relevant data for save function
 	entity := conn.Entity
+	inbound := conn.Inbound
 	// Also needed: localProfile
+
+	// Collect process details for the prompt window.
+	var procDetails promptProcess
+	if proc := conn.Process(); proc != nil {
+		cmdLine := proc.CmdLine
+		if runes := []rune(cmdLine); len(runes) > maxPromptCmdLineLength {
+			cmdLine = string(runes[:maxPromptCmdLineLength]) + "…"
+		}
+		procDetails = promptProcess{
+			Path:     proc.Path,
+			CmdLine:  cmdLine,
+			Pid:      proc.Pid,
+			UserName: proc.UserName,
+		}
+	}
 
 	// Create new notification.
 	n = &notifications.Notification{
@@ -190,6 +244,8 @@ func createPrompt(ctx context.Context, conn *network.Connection) (n *notificatio
 				// TODO: Using the process path is a workaround. Find a cleaner solution.
 				LinkedPath: conn.Process().Path,
 			},
+			Process: procDetails,
+			Inbound: inbound,
 		},
 		Expires: expires,
 	}
@@ -199,12 +255,23 @@ func createPrompt(ctx context.Context, conn *network.Connection) (n *notificatio
 		return saveResponse(
 			localProfile,
 			entity,
+			inbound,
 			n.SelectedActionID,
 		)
 	})
 
 	// Get name of profile for notification. The profile is read-locked by the firewall handler.
 	profileName := localProfile.Name
+
+	// Find out which processes started the connecting process and show them
+	// in the prompt, e.g. "Curl (via bash ← cosmic-term)".
+	origin := describeOrigin(ctx, conn.Process())
+	if origin != "" {
+		profileName = fmt.Sprintf("%s (via %s)", profileName, origin)
+		if data, ok := n.EventData.(*promptData); ok {
+			data.Origin = origin
+		}
+	}
 
 	// add message and actions
 	switch {
@@ -246,6 +313,20 @@ func createPrompt(ctx context.Context, conn *network.Connection) (n *notificatio
 		}
 	}
 
+	// Add one-time options. These decide only the current connection and
+	// do not save a rule. They are shown in the prompt window, the app and
+	// desktop notifications.
+	n.AvailableActions = append(n.AvailableActions,
+		&notifications.Action{
+			ID:   allowOnce,
+			Text: "Allow once",
+		},
+		&notifications.Action{
+			ID:   blockOnce,
+			Text: "Block once",
+		},
+	)
+
 	n.Save()
 	log.Tracer(ctx).Debugf("filter: sent prompt notification")
 
@@ -257,8 +338,15 @@ func createPrompt(ctx context.Context, conn *network.Connection) (n *notificatio
 // outdated profile and save it, losing config data.
 var promptSavingLock sync.Mutex
 
-func saveResponse(p *profile.Profile, entity *intel.Entity, promptResponse string) error {
-	if promptResponse == cancelPrompt {
+func saveResponse(p *profile.Profile, entity *intel.Entity, inbound bool, promptResponse string) error {
+	// Detailed answers from the prompt window.
+	if rc, ok := parseRuleChoice(promptResponse); ok {
+		return saveRuleChoice(p, entity, inbound, rc)
+	}
+
+	switch promptResponse {
+	case cancelPrompt, allowOnce, blockOnce:
+		// One-time decision or cancel: do not save a rule.
 		return nil
 	}
 
@@ -324,4 +412,47 @@ func saveResponse(p *profile.Profile, entity *intel.Entity, promptResponse strin
 	}
 
 	return nil
+}
+
+// maxOriginDepth limits how many parent processes are shown in a prompt.
+const maxOriginDepth = 3
+
+// describeOrigin returns the names of the processes that started the given
+// process, closest first, e.g. "bash ← cosmic-term". It returns an empty
+// string if no parent process can be found.
+func describeOrigin(ctx context.Context, proc *process.Process) string {
+	if proc == nil {
+		return ""
+	}
+
+	var names []string
+	nextPid := proc.ParentPid
+	for len(names) < maxOriginDepth {
+		// Stop at the system and init processes.
+		if nextPid <= 1 || nextPid == process.SystemProcessID {
+			break
+		}
+
+		parent, err := process.GetOrFindProcess(ctx, nextPid)
+		if err != nil || parent == nil {
+			break
+		}
+
+		name := parent.ExecName
+		if name == "" {
+			name = parent.Name
+		}
+		// Stop at session managers, they do not add useful information.
+		if name == "" || name == "systemd" {
+			break
+		}
+		// Skip repeated names, e.g. a shell started by the same shell.
+		if len(names) == 0 || names[len(names)-1] != name {
+			names = append(names, name)
+		}
+
+		nextPid = parent.ParentPid
+	}
+
+	return strings.Join(names, " ← ")
 }

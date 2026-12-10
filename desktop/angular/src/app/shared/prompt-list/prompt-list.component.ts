@@ -187,6 +187,14 @@ export class PromptListComponent implements OnInit, OnDestroy {
     }
   }
 
+  // One-time decision: applies to this connection only, no rule is saved.
+  once(prompt: ConnectionPrompt, actionID: 'allow-once' | 'block-once') {
+    const action = prompt.AvailableActions.find(a => a.ID === actionID);
+    if (!!action) {
+      this.execute(prompt, action);
+    }
+  }
+
   changeDefault(profile: ProfilePrompts, newDefault: 'permit' | 'block') {
 
     this.profileService

@@ -177,7 +177,7 @@ func MakeUpdateConfigs(svcCfg *ServiceConfig) (binaryUpdateConfig, intelUpdateCo
 				// Restore SELinux context for the new core binary after upgrade
 				// (`restorecon /usr/lib/portmaster/portmaster-core`)
 				{
-					Command:              "restorecon",
+					Command:              restoreconPath(), // hardened: absolute path instead of PATH lookup
 					Args:                 []string{binPath},
 					TriggerArtifactFName: binPath,
 					FailOnError:          false, // Ignore error: 'restorecon' may not be available on a non-SELinux systems.
@@ -204,4 +204,17 @@ func MakeUpdateConfigs(svcCfg *ServiceConfig) (binaryUpdateConfig, intelUpdateCo
 	}
 
 	return
+}
+
+// restoreconPath returns the absolute path of the restorecon tool, so that it
+// is not looked up via PATH while running as root.
+func restoreconPath() string {
+	for _, p := range []string{"/usr/sbin/restorecon", "/sbin/restorecon"} {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p
+		}
+	}
+	// Not found: keep the absolute default. The command is allowed to fail
+	// on systems without SELinux.
+	return "/usr/sbin/restorecon"
 }

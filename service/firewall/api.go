@@ -170,7 +170,13 @@ func authenticateAPIRequest(ctx context.Context, pktInfo *packet.Info) (retry bo
 					}
 
 					if strings.HasPrefix(realPath, authenticatedPath) {
-						return false, nil
+						// Hardened: only trust the install folder if non-admin
+						// users cannot place or change programs in it.
+						if err := checkTrustedPathPermissions(realPath, authenticatedPath); err != nil {
+							log.Tracer(ctx).Warningf("filter: not trusting %s for API access: %s", realPath, err)
+						} else {
+							return false, nil
+						}
 					}
 				}
 			}

@@ -200,14 +200,14 @@ export class TauriIntegrationService implements IntegrationService {
         decorations: false,
         minimizable: false,
         maximizable: false,
-        resizable: false,
+        resizable: true,
         title: 'Portmaster Prompt',
         visible: false, // the prompt marks it self as visible.
         skipTaskbar: true,
         closable: false,
         center: true,
-        width: 600,
-        height: 300,
+        width: 760,  // larger to fit connection and process details
+        height: 560,
 
         // in src/main.ts we check the current location path
         // and if it matches /prompt, we bootstrap the PromptEntryPointComponent
